@@ -983,6 +983,71 @@ mod protocol_tests {
     }
 
     #[test]
+    fn malformed_messages_do_not_panic() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut state = 0x1234_5678u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        for _ in 0..2000 {
+            let mut protocol = running_protocol(vec![0], 1);
+            let statuses = match next() % 3 {
+                0 => Vec::new(),
+                1 => vec![ConnectionStatus::default()],
+                _ => vec![
+                    ConnectionStatus {
+                        disconnected: next() % 2 == 0,
+                        last_frame: next() as i32,
+                    };
+                    2
+                ],
+            };
+            let bytes: Vec<u8> = (0..(next() % 32)).map(|_| next() as u8).collect();
+            let body = match next() % 8 {
+                0 => MessageBody::Input(Input {
+                    peer_connect_status: statuses,
+                    disconnect_requested: next() % 2 == 0,
+                    start_frame: next() as i32,
+                    ack_frame: next() as i32,
+                    base_frame: next() as i32,
+                    bytes,
+                }),
+                1 => MessageBody::InputAck(InputAck {
+                    ack_frame: next() as i32,
+                }),
+                2 => MessageBody::QualityReport(QualityReport {
+                    frame_advantage: next() as i16,
+                    ping: next() as u128,
+                }),
+                3 => MessageBody::QualityReply(QualityReply {
+                    pong: next() as u128,
+                }),
+                4 => MessageBody::ChecksumReport(ChecksumReport {
+                    frame: next() as i32,
+                    checksum: next() as u128,
+                }),
+                5 => MessageBody::SyncRequest(SyncRequest {
+                    random_request: next() as u32,
+                }),
+                6 => MessageBody::SyncReply(SyncReply {
+                    random_reply: next() as u32,
+                }),
+                _ => MessageBody::KeepAlive,
+            };
+            let message = Message {
+                header: MessageHeader { magic: 0 },
+                body,
+            };
+            let result = catch_unwind(AssertUnwindSafe(|| protocol.handle_message(&message)));
+            assert!(result.is_ok(), "malformed message panicked: {message:?}");
+        }
+    }
+
+    #[test]
     fn input_packet_with_short_connection_status_is_dropped() {
         let mut protocol = running_protocol(vec![0], 2);
         let msg = input_message(Input {

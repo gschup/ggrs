@@ -169,10 +169,10 @@ impl<T: Config> SessionBuilder<T> {
     /// smooth playback may require enough delay to cover network latency plus polling/scheduling
     /// jitter.
     ///
-    /// There is no enforced upper bound, but values above ~8 frames will produce noticeable
-    /// input lag. In rollback mode, setting this higher than `max_prediction_window` is not
-    /// recommended because inputs delayed beyond the prediction window will stall the session.
-    /// Values larger than the internal input queue are rejected when the session starts.
+    /// Values above ~8 frames will produce noticeable input lag. In rollback mode, setting this
+    /// higher than `max_prediction_window` is not recommended because inputs delayed beyond the
+    /// prediction window will stall the session. Values larger than the internal input queue are
+    /// rejected when the session starts.
     pub fn with_input_delay(mut self, delay: usize) -> Self {
         self.input_delay = delay;
         self

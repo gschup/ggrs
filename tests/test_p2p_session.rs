@@ -402,6 +402,24 @@ fn test_set_input_delay_beyond_queue_is_rejected() {
 
 #[test]
 #[serial]
+fn test_confirmed_frame_after_all_remotes_disconnect() {
+    let socket = UdpNonBlockingSocket::bind_to_port(7782).unwrap();
+    let mut session = SessionBuilder::<StubConfig>::new()
+        .add_player(PlayerType::Remote(stubs::localhost(8882)), 0)
+        .unwrap()
+        .add_player(PlayerType::Remote(stubs::localhost(8883)), 1)
+        .unwrap()
+        .start_p2p_session(socket)
+        .unwrap();
+
+    session.disconnect_player(0).unwrap();
+    session.disconnect_player(1).unwrap();
+
+    assert_eq!(session.confirmed_frame(), ggrs::NULL_FRAME);
+}
+
+#[test]
+#[serial]
 fn test_set_input_delay_mid_session() -> Result<(), GgrsError> {
     let (mut sess1, mut sess2) = stubs::make_p2p_sessions(7779, 8889);
     stubs::sync_p2p_sessions(&mut sess1, &mut sess2);

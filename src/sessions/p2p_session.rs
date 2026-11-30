@@ -669,7 +669,11 @@ impl<T: Config> P2PSession<T> {
             }
         }
 
-        assert!(confirmed_frame < i32::MAX);
+        // A session can be built entirely from remote players, and all of them
+        // may disconnect. There is no confirmed frame in that state.
+        if confirmed_frame == i32::MAX {
+            return NULL_FRAME;
+        }
         confirmed_frame
     }
 
