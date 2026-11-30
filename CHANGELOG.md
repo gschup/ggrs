@@ -22,6 +22,7 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 - fix: input packets that jump more than the bounded pending-output window ahead of the last received frame are discarded instead of pushing frame counters into the future
 - fix: time-sync averaging uses i64 sums so extreme peer RTT samples cannot overflow the frame-advantage average
 - fix: `confirmed_frame()` returns `NULL_FRAME` instead of panicking when every registered remote player is disconnected
+- fix: spectator `frames_behind_host()` saturates and out-of-order spectator inputs are ignored instead of asserting
 
 ### Improvements
 - feat: late spectators - spectators can now follow the game state even when significantly behind the host, catching up within the buffer limits

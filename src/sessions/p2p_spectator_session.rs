@@ -10,6 +10,7 @@ use crate::{
     Config, Frame, GgrsError, GgrsEvent, GgrsRequest, InputStatus, NetworkStats, NonBlockingSocket,
     SessionState, NULL_FRAME,
 };
+use tracing::warn;
 
 // The amount of frames the spectator advances in a normal step.
 const NORMAL_SPEED: usize = 1;
@@ -78,12 +79,10 @@ impl<T: Config> SpectatorSession<T> {
     /// Both `last_recv_frame` and `current_frame` are initialised to `NULL_FRAME` (-1),
     /// so this returns `0` before any input has arrived from the host, which is correct:
     /// neither side has advanced yet.  Once the session is running, the invariant
-    /// `last_recv_frame >= current_frame` is maintained by the session, so the result
-    /// is always non-negative.
+    /// `last_recv_frame >= current_frame` is maintained by the session. Saturation keeps
+    /// the accessor panic-free if a custom socket or future change violates it.
     pub fn frames_behind_host(&self) -> usize {
-        let diff = self.last_recv_frame - self.current_frame;
-        assert!(diff >= 0);
-        diff as usize
+        self.last_recv_frame.saturating_sub(self.current_frame) as usize
     }
 
     /// Used to fetch some statistics about the quality of the network connection.
@@ -267,8 +266,14 @@ impl<T: Config> SpectatorSession<T> {
                     .inputs
                     .entry(input.frame)
                     .or_insert_with(|| vec![PlayerInput::blank_input(NULL_FRAME); num_players]);
+                if input.frame < self.last_recv_frame {
+                    warn!(
+                        "Ignoring out-of-order spectator input for frame {} (last received {})",
+                        input.frame, self.last_recv_frame
+                    );
+                    return;
+                }
                 row[player] = input;
-                assert!(input.frame >= self.last_recv_frame);
                 self.last_recv_frame = input.frame;
 
                 // update the frame advantage
