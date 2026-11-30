@@ -771,6 +771,18 @@ impl<T: Config> UdpProtocol<T> {
                 }
             };
 
+            // The sender keeps at most PENDING_OUTPUT_SIZE inputs in flight.
+            // Reject packets that expand beyond that instead of processing an
+            // arbitrarily large decoded stream.
+            if recv_inputs.len() > PENDING_OUTPUT_SIZE {
+                warn!(
+                    "Discarding input packet with {} decoded inputs; limit is {}",
+                    recv_inputs.len(),
+                    PENDING_OUTPUT_SIZE
+                );
+                return;
+            }
+
             // Frame numbers are i32. Reject a packet whose decoded input count
             // would overflow past i32::MAX instead of panicking in the loop.
             let last_offset = i32::try_from(recv_inputs.len())
@@ -970,6 +982,26 @@ mod protocol_tests {
         protocol.update_local_frame_advantage(0);
         assert!(protocol.local_frame_advantage > 0);
         assert!(protocol.local_frame_advantage < i32::MAX);
+    }
+
+    #[test]
+    fn oversized_decoded_input_stream_is_dropped() {
+        let mut protocol = running_protocol(vec![0], 1);
+        let blank = blank_input(&protocol);
+        let inputs: Vec<Vec<u8>> = (0..129).map(test_input).collect();
+        let msg = input_message(Input {
+            peer_connect_status: vec![ConnectionStatus::default(); 1],
+            disconnect_requested: false,
+            start_frame: 0,
+            ack_frame: NULL_FRAME,
+            base_frame: NULL_FRAME,
+            bytes: encode(&blank, inputs.iter()),
+        });
+
+        protocol.handle_message(&msg);
+
+        assert_eq!(protocol.last_recv_frame, NULL_FRAME);
+        assert!(protocol.event_queue.is_empty());
     }
 
     #[test]
