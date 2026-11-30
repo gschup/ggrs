@@ -1,5 +1,58 @@
 // special thanks to james7132
 
+/// Upper bound on the RLE-decoded input stream. A single UDP packet may only
+/// contain the bounded pending-output window, and inputs are small `Copy`
+/// values; this keeps a hostile run-length prefix from forcing a huge
+/// allocation.
+const MAX_DECODED_INPUT_BYTES: usize = 1024 * 1024;
+
+/// Reads a varint and rejects truncated or overflowing encodings.
+fn read_varint(data: &[u8], offset: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *data.get(*offset)?;
+        *offset += 1;
+        let bits = u64::from(byte & 0x7f);
+        if shift >= 64 || (shift == 63 && bits > 1) {
+            return None;
+        }
+        value |= bits << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+    }
+}
+
+/// Computes the decoded length of an RLE stream without trusting it, and
+/// rejects malformed or oversized streams before `bitfield_rle::decode` can
+/// allocate or index out of bounds.
+fn checked_decoded_len(data: &[u8], limit: usize) -> Option<usize> {
+    let mut offset = 0usize;
+    let mut total = 0usize;
+    while offset < data.len() {
+        let next = read_varint(data, &mut offset)?;
+        let repeat = next & 1 != 0;
+        let len = if repeat {
+            usize::try_from(next >> 2).ok()?
+        } else {
+            usize::try_from(next >> 1).ok()?
+        };
+        total = total.checked_add(len)?;
+        if total > limit {
+            return None;
+        }
+        if !repeat {
+            offset = offset.checked_add(len)?;
+            if offset > data.len() {
+                return None;
+            }
+        }
+    }
+    Some(total)
+}
+
 pub(crate) fn encode<'a>(
     reference: &[u8],
     pending_input: impl Iterator<Item = &'a Vec<u8>>,
@@ -35,6 +88,12 @@ pub(crate) fn decode(
     reference: &[u8],
     data: &[u8],
 ) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
+    // Validate the RLE framing before `bitfield_rle::decode`: its decoder
+    // trusts varints and can otherwise panic on truncated input or allocate an
+    // attacker-chosen number of bytes.
+    if checked_decoded_len(data, MAX_DECODED_INPUT_BYTES).is_none() {
+        return Err("malformed or oversized RLE input stream".into());
+    }
     // decode the RLE encoding first
     let buf = bitfield_rle::decode(data)?;
 
@@ -203,6 +262,36 @@ mod compression_tests {
         // only 1 byte — not enough for a length prefix
         let bad_data = bitfield_rle::encode(vec![0x01]);
         assert!(decode(&reference, &bad_data).is_err());
+    }
+
+    #[test]
+    fn test_decode_truncated_varint_returns_error() {
+        let reference = vec![0u8; 4];
+        assert!(decode(&reference, &[0x80]).is_err());
+        assert!(decode(&reference, &[0xFF, 0x80]).is_err());
+    }
+
+    #[test]
+    fn test_decode_huge_rle_length_returns_error_without_allocating() {
+        fn varint(mut value: u64) -> Vec<u8> {
+            let mut out = Vec::new();
+            while value > 0x7f {
+                out.push((value as u8) | 0x80);
+                value >>= 7;
+            }
+            out.push(value as u8);
+            out
+        }
+
+        let reference = vec![0u8; 4];
+        // repeat run of 2^40 zero bytes: (len << 2) | 1
+        let huge = varint((1u64 << 40) << 2 | 1);
+        assert!(decode(&reference, &huge).is_err());
+
+        // non-repeat run declaring four literal bytes but providing two
+        let mut truncated = varint(4 << 1);
+        truncated.extend_from_slice(&[1, 2]);
+        assert!(decode(&reference, &truncated).is_err());
     }
 
     #[test]
