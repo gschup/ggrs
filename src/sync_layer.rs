@@ -276,6 +276,11 @@ impl<T: Config> SyncLayer<T> {
         self.input_queues[player_handle].add_input(input)
     }
 
+    /// Returns the newest input actually stored for a player.
+    pub(crate) fn last_added_frame(&self, player_handle: PlayerHandle) -> Frame {
+        self.input_queues[player_handle].last_added_frame()
+    }
+
     /// Returns inputs for all players for the current frame of the sync layer. If there are none for a specific player, return predictions.
     pub(crate) fn synchronized_inputs(
         &mut self,

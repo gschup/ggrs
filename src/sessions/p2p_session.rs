@@ -664,10 +664,13 @@ impl<T: Config> P2PSession<T> {
         let mut confirmed_frame = i32::MAX;
         let mut any_connected = false;
 
-        for con_stat in &self.local_connect_status {
+        for (handle, con_stat) in self.local_connect_status.iter().enumerate() {
             if !con_stat.disconnected {
                 any_connected = true;
-                confirmed_frame = std::cmp::min(confirmed_frame, con_stat.last_frame);
+                // Peer status can claim frames we have not received. Only
+                // confirm frames whose inputs are actually stored in the queue.
+                let accepted = self.sync_layer.last_added_frame(handle);
+                confirmed_frame = std::cmp::min(confirmed_frame, con_stat.last_frame.min(accepted));
             }
         }
 
@@ -1494,6 +1497,9 @@ mod tests {
     #[test]
     fn confirmed_frame_cannot_exceed_current_frame() {
         let mut session = session();
+        session
+            .sync_layer
+            .add_remote_input(0, PlayerInput::new(0, 0u8));
         session.local_connect_status[0] = ConnectionStatus {
             disconnected: false,
             last_frame: i32::MAX,
@@ -1502,6 +1508,16 @@ mod tests {
             session.confirmed_frame(),
             session.sync_layer.current_frame()
         );
+    }
+
+    #[test]
+    fn peer_status_cannot_confirm_unstored_inputs() {
+        let mut session = session();
+        session.local_connect_status[0] = ConnectionStatus {
+            disconnected: false,
+            last_frame: i32::MAX,
+        };
+        assert_eq!(session.confirmed_frame(), NULL_FRAME);
     }
 
     #[test]
