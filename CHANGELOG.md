@@ -6,6 +6,7 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 
 ### Breaking changes
 - breaking: input packets now carry the frame their inputs are encoded against. Peers and spectators must run the same GGRS version to connect
+- breaking: delta-compression length prefixes are now u32 instead of u16, so serialized inputs larger than 64 KiB are represented correctly; peers must run matching versions
 
 ### Bug fixes
 - fix: input packets are no longer thrown away when a peer resends from its first input before hearing an ack (with input delay above 0), or when it encodes against an input more than `2 * max_prediction` frames old (on slow connections)
@@ -28,6 +29,7 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 - fix: a remote input rejected by the input queue no longer advances the peer connection status past data that was never stored
 - fix: `confirmed_frame()` is capped at the session's current frame, so a peer-claimed future frame cannot skip un-simulated game state
 - fix: per-player input decoding is limited to the player byte slice, so a hostile length prefix cannot force a large allocation in a custom `Input` deserializer
+- fix: input compression uses a u32 length prefix, preventing silent truncation of large serialized inputs
 
 ### Improvements
 - feat: late spectators - spectators can now follow the game state even when significantly behind the host, catching up within the buffer limits

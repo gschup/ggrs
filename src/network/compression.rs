@@ -68,8 +68,9 @@ fn delta_encode<'a>(ref_bytes: &[u8], pending_input: impl Iterator<Item = &'a Ve
     let mut base: Vec<u8> = ref_bytes.to_vec();
 
     for input in pending_input {
-        // write the length of this input so the decoder can split correctly
-        bytes.extend_from_slice(&(input.len() as u16).to_le_bytes());
+        // Write the length of this input so the decoder can split correctly.
+        // u32 (not u16) so a large Copy input is not silently truncated.
+        bytes.extend_from_slice(&(input.len() as u32).to_le_bytes());
 
         // XOR against the base up to the shorter of the two, append remainder as-is
         for (b1, b2) in base.iter().zip(input.iter()) {
@@ -110,12 +111,13 @@ fn delta_decode(
     let mut base: Vec<u8> = ref_bytes.to_vec();
 
     while pos < data.len() {
-        // read the 2-byte length prefix
-        if pos + 2 > data.len() {
+        // read the 4-byte length prefix
+        if pos + 4 > data.len() {
             return Err("truncated length prefix".into());
         }
-        let len = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
-        pos += 2;
+        let len =
+            u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        pos += 4;
 
         if pos + len > data.len() {
             return Err("truncated input data".into());
@@ -295,11 +297,20 @@ mod compression_tests {
     }
 
     #[test]
+    fn test_encode_decode_input_larger_than_u16() {
+        let reference = vec![0u8; 70_000];
+        let input = vec![0xA5u8; 70_000];
+        let encoded = encode(&reference, [&input].into_iter());
+        let decoded = decode(&reference, &encoded).unwrap();
+        assert_eq!(decoded, vec![input]);
+    }
+
+    #[test]
     fn test_decode_truncated_input_data_returns_error() {
         let reference = vec![0u8; 4];
         // length prefix says 10 bytes but only 2 follow
         let mut raw = vec![];
-        raw.extend_from_slice(&10u16.to_le_bytes());
+        raw.extend_from_slice(&10u32.to_le_bytes());
         raw.extend_from_slice(&[0x01, 0x02]);
         let bad_data = bitfield_rle::encode(raw);
         assert!(decode(&reference, &bad_data).is_err());
