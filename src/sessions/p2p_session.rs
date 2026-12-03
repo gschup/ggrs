@@ -1305,10 +1305,17 @@ impl<T: Config> P2PSession<T> {
                         );
                         return;
                     }
-                    // update our info
+                    // Add the input first. If the queue rejects it (for
+                    // example, a frame too far ahead to fit), do not advance
+                    // the peer's connection status past data we never stored.
+                    if self.sync_layer.add_remote_input(player, input) == NULL_FRAME {
+                        warn!(
+                            "Ignoring remote input for frame {} that was rejected by the queue",
+                            input.frame
+                        );
+                        return;
+                    }
                     self.local_connect_status[player].last_frame = input.frame;
-                    // add the remote input
-                    self.sync_layer.add_remote_input(player, input);
                 }
             }
         }

@@ -272,8 +272,8 @@ impl<T: Config> SyncLayer<T> {
         &mut self,
         player_handle: PlayerHandle,
         input: PlayerInput<T::Input>,
-    ) {
-        self.input_queues[player_handle].add_input(input);
+    ) -> Frame {
+        self.input_queues[player_handle].add_input(input)
     }
 
     /// Returns inputs for all players for the current frame of the sync layer. If there are none for a specific player, return predictions.
@@ -473,6 +473,19 @@ mod sync_layer_tests {
     }
 
     // SyncLayer tests
+
+    #[test]
+    fn test_rejected_remote_input_returns_null_frame() {
+        let mut sync_layer = SyncLayer::<TestConfig>::new(1, 8);
+        assert_eq!(
+            sync_layer.add_remote_input(0, PlayerInput::new(0, TestInput { inp: 1 })),
+            0
+        );
+        assert_eq!(
+            sync_layer.add_remote_input(0, PlayerInput::new(1000, TestInput { inp: 2 })),
+            NULL_FRAME
+        );
+    }
 
     #[test]
     fn test_different_delays() {
