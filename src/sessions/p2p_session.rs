@@ -1330,6 +1330,24 @@ impl<T: Config> P2PSession<T> {
         }
     }
 
+    fn checksum_interval(interval: u32) -> Frame {
+        Frame::try_from(interval).unwrap_or(Frame::MAX)
+    }
+
+    fn next_checksum_frame(last_sent: Frame, interval: Frame) -> Frame {
+        if last_sent == NULL_FRAME {
+            interval
+        } else {
+            last_sent.saturating_add(interval)
+        }
+    }
+
+    fn checksum_history_floor(frame: Frame, interval: Frame) -> Frame {
+        let window = (MAX_CHECKSUM_HISTORY_SIZE as i64 - 1).saturating_mul(i64::from(interval));
+        (i64::from(frame).saturating_sub(window)).clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+            as Frame
+    }
+
     fn compare_local_checksums_against_peers(&mut self) {
         match self.desync_detection {
             DesyncDetection::On { .. } => {
@@ -1368,11 +1386,9 @@ impl<T: Config> P2PSession<T> {
     fn check_checksum_send_interval(&mut self) {
         match self.desync_detection {
             DesyncDetection::On { interval } => {
-                let frame_to_send = if self.last_sent_checksum_frame == NULL_FRAME {
-                    interval as i32
-                } else {
-                    self.last_sent_checksum_frame + interval as i32
-                };
+                let interval = Self::checksum_interval(interval);
+                let frame_to_send =
+                    Self::next_checksum_frame(self.last_sent_checksum_frame, interval);
 
                 if frame_to_send <= self.sync_layer.last_confirmed_frame() {
                     let Some(cell) =
@@ -1398,8 +1414,8 @@ impl<T: Config> P2PSession<T> {
                         self.local_checksum_history.insert(checksum_frame, checksum);
 
                         if self.local_checksum_history.len() > MAX_CHECKSUM_HISTORY_SIZE {
-                            let oldest_frame_to_keep = checksum_frame
-                                - (MAX_CHECKSUM_HISTORY_SIZE as i32 - 1) * interval as i32;
+                            let oldest_frame_to_keep =
+                                Self::checksum_history_floor(checksum_frame, interval);
                             self.local_checksum_history
                                 .retain(|&frame, _| frame >= oldest_frame_to_keep);
                         }
@@ -1450,6 +1466,29 @@ mod tests {
             Duration::from_millis(2000),
             Duration::from_millis(500),
         )
+    }
+
+    #[test]
+    fn checksum_arithmetic_saturates() {
+        assert_eq!(
+            P2PSession::<TestConfig>::checksum_interval(u32::MAX),
+            Frame::MAX,
+            "oversized interval clamps to the frame limit"
+        );
+        assert_eq!(
+            P2PSession::<TestConfig>::next_checksum_frame(NULL_FRAME, Frame::MAX),
+            Frame::MAX
+        );
+        assert_eq!(
+            P2PSession::<TestConfig>::next_checksum_frame(Frame::MAX - 5, 60),
+            Frame::MAX,
+            "next checksum frame saturates"
+        );
+        assert_eq!(
+            P2PSession::<TestConfig>::checksum_history_floor(Frame::MIN, Frame::MAX),
+            Frame::MIN,
+            "history floor saturates"
+        );
     }
 
     #[test]

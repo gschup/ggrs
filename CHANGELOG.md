@@ -30,6 +30,7 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 - fix: `confirmed_frame()` is capped at the session's current frame, so a peer-claimed future frame cannot skip un-simulated game state
 - fix: per-player input decoding is limited to the player byte slice, so a hostile length prefix cannot force a large allocation in a custom `Input` deserializer
 - fix: input compression uses a u32 length prefix, preventing silent truncation of large serialized inputs
+- fix: desync-detection interval and checksum-history arithmetic saturate instead of overflowing on extreme intervals or frame counters
 
 ### Improvements
 - feat: late spectators - spectators can now follow the game state even when significantly behind the host, catching up within the buffer limits
