@@ -1,3 +1,5 @@
+use bincode::Options as _;
+
 use crate::frame_info::PlayerInput;
 use crate::network::compression::{decode, encode};
 use crate::network::messages::{
@@ -116,7 +118,16 @@ impl InputBytes {
             let start = p * size;
             let end = start + size;
             let player_byte_slice = &self.bytes[start..end];
-            let input: T::Input = bincode::deserialize(player_byte_slice)
+            // Preserve bincode's fixed-int wire format and trailing-byte
+            // behaviour, but bound decoding to the per-player slice so a
+            // hostile length prefix cannot force a large allocation inside a
+            // custom Input deserializer.
+            let decoder = bincode::DefaultOptions::new()
+                .with_fixint_encoding()
+                .with_limit(player_byte_slice.len() as u64)
+                .allow_trailing_bytes();
+            let input: T::Input = decoder
+                .deserialize(player_byte_slice)
                 .map_err(|e| format!("failed to deserialize input for player {p}: {e}"))?;
             player_inputs.push(PlayerInput::new(self.frame, input));
         }
@@ -923,6 +934,39 @@ mod protocol_tests {
         type Address = SocketAddr;
     }
 
+    /// A Copy input with a deliberately fallible, allocating deserializer, used
+    /// to verify that per-player decoding is bounded.
+    #[derive(Copy, Clone, PartialEq, Default)]
+    struct AllocInput(u8);
+
+    impl Serialize for AllocInput {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            serializer.serialize_u8(self.0)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for AllocInput {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            let bytes = Vec::<u8>::deserialize(deserializer)?;
+            Ok(Self(bytes.first().copied().unwrap_or(0)))
+        }
+    }
+
+    struct AllocConfig;
+
+    impl Config for AllocConfig {
+        type Input = AllocInput;
+        type InputPredictor = PredictRepeatLast;
+        type State = ();
+        type Address = SocketAddr;
+    }
+
     fn localhost(port: u16) -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
     }
@@ -982,6 +1026,16 @@ mod protocol_tests {
         protocol.update_local_frame_advantage(0);
         assert!(protocol.local_frame_advantage > 0);
         assert!(protocol.local_frame_advantage < i32::MAX);
+    }
+
+    #[test]
+    fn per_player_input_decode_is_bounded() {
+        let input = InputBytes {
+            frame: 0,
+            // A Vec length prefix of u64::MAX with no payload.
+            bytes: u64::MAX.to_le_bytes().to_vec(),
+        };
+        assert!(input.to_player_inputs::<AllocConfig>(1).is_err());
     }
 
     #[test]
