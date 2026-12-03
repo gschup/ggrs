@@ -260,12 +260,13 @@ impl<T: Config> SpectatorSession<T> {
             }
             // add the input and all associated information
             Event::Input { input, player } => {
-                // save the input
-                let num_players = self.num_players;
-                let row = self
-                    .inputs
-                    .entry(input.frame)
-                    .or_insert_with(|| vec![PlayerInput::blank_input(NULL_FRAME); num_players]);
+                if player >= self.num_players {
+                    warn!(
+                        "Ignoring spectator input for invalid player index {player} (num_players {})",
+                        self.num_players
+                    );
+                    return;
+                }
                 if input.frame < self.last_recv_frame {
                     warn!(
                         "Ignoring out-of-order spectator input for frame {} (last received {})",
@@ -273,6 +274,12 @@ impl<T: Config> SpectatorSession<T> {
                     );
                     return;
                 }
+                // save the input
+                let num_players = self.num_players;
+                let row = self
+                    .inputs
+                    .entry(input.frame)
+                    .or_insert_with(|| vec![PlayerInput::blank_input(NULL_FRAME); num_players]);
                 row[player] = input;
                 self.last_recv_frame = input.frame;
 
@@ -290,5 +297,82 @@ impl<T: Config> SpectatorSession<T> {
         while self.event_queue.len() > MAX_EVENT_QUEUE_SIZE {
             self.event_queue.pop_front();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::messages::Message;
+    use crate::network::protocol::UdpProtocol;
+    use crate::{DesyncDetection, PredictRepeatLast};
+    use instant::Duration;
+    use std::net::SocketAddr;
+
+    struct NoopSocket;
+
+    impl NonBlockingSocket<SocketAddr> for NoopSocket {
+        fn send_to(&mut self, _msg: &Message, _addr: &SocketAddr) {}
+        fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+            Vec::new()
+        }
+    }
+
+    struct TestConfig;
+
+    impl Config for TestConfig {
+        type Input = u8;
+        type InputPredictor = PredictRepeatLast;
+        type State = ();
+        type Address = SocketAddr;
+    }
+
+    fn session() -> SpectatorSession<TestConfig> {
+        let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+        let host = UdpProtocol::new(
+            vec![0],
+            addr,
+            1,
+            1,
+            Duration::from_millis(2000),
+            Duration::from_millis(500),
+            60,
+            DesyncDetection::Off,
+        );
+        SpectatorSession::new(1, Box::new(NoopSocket), host, 10, 1)
+    }
+
+    #[test]
+    fn spectator_input_ingestion_rejects_invalid_players_and_stale_frames() {
+        let mut session = session();
+        let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+        session.handle_event(
+            Event::Input {
+                input: PlayerInput::new(0, 0u8),
+                player: 1,
+            },
+            addr,
+        );
+        assert!(session.inputs.is_empty());
+
+        session.handle_event(
+            Event::Input {
+                input: PlayerInput::new(2, 1u8),
+                player: 0,
+            },
+            addr,
+        );
+        assert!(session.inputs.contains_key(&2));
+
+        session.handle_event(
+            Event::Input {
+                input: PlayerInput::new(1, 2u8),
+                player: 0,
+            },
+            addr,
+        );
+        assert!(!session.inputs.contains_key(&1));
+        assert_eq!(session.inputs.len(), 1);
     }
 }
