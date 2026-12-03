@@ -662,19 +662,23 @@ impl<T: Config> P2PSession<T> {
     /// Returns the highest confirmed frame. We have received all input for this frame and it is thus correct.
     pub fn confirmed_frame(&self) -> Frame {
         let mut confirmed_frame = i32::MAX;
+        let mut any_connected = false;
 
         for con_stat in &self.local_connect_status {
             if !con_stat.disconnected {
+                any_connected = true;
                 confirmed_frame = std::cmp::min(confirmed_frame, con_stat.last_frame);
             }
         }
 
         // A session can be built entirely from remote players, and all of them
         // may disconnect. There is no confirmed frame in that state.
-        if confirmed_frame == i32::MAX {
+        if !any_connected {
             return NULL_FRAME;
         }
-        confirmed_frame
+        // A peer can claim an arbitrary last frame in its connection status.
+        // We cannot have confirmed a frame we have not simulated yet.
+        std::cmp::min(confirmed_frame, self.sync_layer.current_frame())
     }
 
     fn lockstep_current_frame_confirmed(&self) -> bool {
@@ -1404,5 +1408,70 @@ impl<T: Config> P2PSession<T> {
             }
             DesyncDetection::Off => (),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::messages::Message;
+    use crate::PredictRepeatLast;
+    use std::net::SocketAddr;
+
+    struct NoopSocket;
+
+    impl NonBlockingSocket<SocketAddr> for NoopSocket {
+        fn send_to(&mut self, _msg: &Message, _addr: &SocketAddr) {}
+        fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+            Vec::new()
+        }
+    }
+
+    struct TestConfig;
+
+    impl Config for TestConfig {
+        type Input = u8;
+        type InputPredictor = PredictRepeatLast;
+        type State = ();
+        type Address = SocketAddr;
+    }
+
+    fn session() -> P2PSession<TestConfig> {
+        P2PSession::new(
+            1,
+            8,
+            Box::new(NoopSocket),
+            PlayerRegistry::new(),
+            false,
+            DesyncDetection::Off,
+            0,
+            60,
+            false,
+            Duration::from_millis(2000),
+            Duration::from_millis(500),
+        )
+    }
+
+    #[test]
+    fn confirmed_frame_cannot_exceed_current_frame() {
+        let mut session = session();
+        session.local_connect_status[0] = ConnectionStatus {
+            disconnected: false,
+            last_frame: i32::MAX,
+        };
+        assert_eq!(
+            session.confirmed_frame(),
+            session.sync_layer.current_frame()
+        );
+    }
+
+    #[test]
+    fn confirmed_frame_is_null_when_every_player_is_disconnected() {
+        let mut session = session();
+        session.local_connect_status[0] = ConnectionStatus {
+            disconnected: true,
+            last_frame: i32::MAX,
+        };
+        assert_eq!(session.confirmed_frame(), NULL_FRAME);
     }
 }

@@ -26,6 +26,7 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 - fix: input packets that expand to more than the bounded pending-output window are discarded before processing
 - fix: RLE input streams are validated against a decoded-size limit before `bitfield_rle::decode`, preventing truncated-varint panics and attacker-chosen allocations
 - fix: a remote input rejected by the input queue no longer advances the peer connection status past data that was never stored
+- fix: `confirmed_frame()` is capped at the session's current frame, so a peer-claimed future frame cannot skip un-simulated game state
 
 ### Improvements
 - feat: late spectators - spectators can now follow the game state even when significantly behind the host, catching up within the buffer limits
