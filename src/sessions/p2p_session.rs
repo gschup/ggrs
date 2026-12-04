@@ -1035,6 +1035,16 @@ impl<T: Config> P2PSession<T> {
             first_incorrect
         };
 
+        // A prediction for a frame that has not been simulated yet, or a
+        // missing saved frame, has nothing to roll back. Ignoring it avoids an
+        // underflow and the load_frame "must be in the past" assertion.
+        if frame_to_load == NULL_FRAME || frame_to_load >= current_frame {
+            debug!(
+                "Skipping rollback to frame {frame_to_load} (current frame {current_frame}, first incorrect {first_incorrect})"
+            );
+            return;
+        }
+
         // we should always load a frame that is before or exactly the first incorrect frame
         assert!(frame_to_load <= first_incorrect);
         let count = current_frame - frame_to_load;
@@ -1480,6 +1490,20 @@ mod tests {
             Duration::from_millis(2000),
             Duration::from_millis(500),
         )
+    }
+
+    #[test]
+    fn adjust_gamestate_ignores_future_or_null_load_frames() {
+        let mut session = session();
+        let mut requests = Vec::new();
+
+        // current frame is 0, so this frame has not been simulated yet
+        session.adjust_gamestate(1, 0, &mut requests);
+        assert!(requests.is_empty());
+
+        // no saved frame exists yet
+        session.adjust_gamestate(NULL_FRAME, 0, &mut requests);
+        assert!(requests.is_empty());
     }
 
     #[test]
