@@ -662,15 +662,26 @@ impl<T: Config> P2PSession<T> {
     /// Returns the highest confirmed frame. We have received all input for this frame and it is thus correct.
     pub fn confirmed_frame(&self) -> Frame {
         let mut confirmed_frame = i32::MAX;
+        let mut any_connected = false;
 
-        for con_stat in &self.local_connect_status {
+        for (handle, con_stat) in self.local_connect_status.iter().enumerate() {
             if !con_stat.disconnected {
-                confirmed_frame = std::cmp::min(confirmed_frame, con_stat.last_frame);
+                any_connected = true;
+                // Peer status can claim frames we have not received. Only
+                // confirm frames whose inputs are actually stored in the queue.
+                let accepted = self.sync_layer.last_added_frame(handle);
+                confirmed_frame = std::cmp::min(confirmed_frame, con_stat.last_frame.min(accepted));
             }
         }
 
-        assert!(confirmed_frame < i32::MAX);
-        confirmed_frame
+        // A session can be built entirely from remote players, and all of them
+        // may disconnect. There is no confirmed frame in that state.
+        if !any_connected {
+            return NULL_FRAME;
+        }
+        // A peer can claim an arbitrary last frame in its connection status.
+        // We cannot have confirmed a frame we have not simulated yet.
+        std::cmp::min(confirmed_frame, self.sync_layer.current_frame())
     }
 
     fn lockstep_current_frame_confirmed(&self) -> bool {
@@ -1024,6 +1035,16 @@ impl<T: Config> P2PSession<T> {
             first_incorrect
         };
 
+        // A prediction for a frame that has not been simulated yet, or a
+        // missing saved frame, has nothing to roll back. Ignoring it avoids an
+        // underflow and the load_frame "must be in the past" assertion.
+        if frame_to_load == NULL_FRAME || frame_to_load >= current_frame {
+            debug!(
+                "Skipping rollback to frame {frame_to_load} (current frame {current_frame}, first incorrect {first_incorrect})"
+            );
+            return;
+        }
+
         // we should always load a frame that is before or exactly the first incorrect frame
         assert!(frame_to_load <= first_incorrect);
         let count = current_frame - frame_to_load;
@@ -1202,7 +1223,8 @@ impl<T: Config> P2PSession<T> {
         if self.sync_layer.current_frame() > self.next_recommended_sleep
             && self.frames_ahead >= MIN_RECOMMENDATION as i32
         {
-            self.next_recommended_sleep = self.sync_layer.current_frame() + RECOMMENDATION_INTERVAL;
+            self.next_recommended_sleep =
+                Self::recommendation_deadline(self.sync_layer.current_frame());
             self.event_queue.push_back(GgrsEvent::WaitRecommendation {
                 skip_frames: self
                     .frames_ahead
@@ -1219,7 +1241,9 @@ impl<T: Config> P2PSession<T> {
         requests: &mut Vec<GgrsRequest<T>>,
     ) {
         // in sparse saving mode, we need to make sure not to lose the last saved frame
-        if self.sync_layer.current_frame() - last_saved >= self.max_prediction as i32 {
+        if Self::frames_since_saved(self.sync_layer.current_frame(), last_saved)
+            >= self.max_prediction as i32
+        {
             // check if the current frame is confirmed, otherwise we need to roll back
             if confirmed_frame >= self.sync_layer.current_frame() {
                 // the current frame is confirmed, save it
@@ -1301,10 +1325,17 @@ impl<T: Config> P2PSession<T> {
                         );
                         return;
                     }
-                    // update our info
+                    // Add the input first. If the queue rejects it (for
+                    // example, a frame too far ahead to fit), do not advance
+                    // the peer's connection status past data we never stored.
+                    if self.sync_layer.add_remote_input(player, input) == NULL_FRAME {
+                        warn!(
+                            "Ignoring remote input for frame {} that was rejected by the queue",
+                            input.frame
+                        );
+                        return;
+                    }
                     self.local_connect_status[player].last_frame = input.frame;
-                    // add the remote input
-                    self.sync_layer.add_remote_input(player, input);
                 }
             }
         }
@@ -1313,6 +1344,32 @@ impl<T: Config> P2PSession<T> {
         while self.event_queue.len() > MAX_EVENT_QUEUE_SIZE {
             self.event_queue.pop_front();
         }
+    }
+
+    fn frames_since_saved(current: Frame, last_saved: Frame) -> Frame {
+        current.saturating_sub(last_saved)
+    }
+
+    fn recommendation_deadline(current: Frame) -> Frame {
+        current.saturating_add(RECOMMENDATION_INTERVAL)
+    }
+
+    fn checksum_interval(interval: u32) -> Frame {
+        Frame::try_from(interval).unwrap_or(Frame::MAX)
+    }
+
+    fn next_checksum_frame(last_sent: Frame, interval: Frame) -> Frame {
+        if last_sent == NULL_FRAME {
+            interval
+        } else {
+            last_sent.saturating_add(interval)
+        }
+    }
+
+    fn checksum_history_floor(frame: Frame, interval: Frame) -> Frame {
+        let window = (MAX_CHECKSUM_HISTORY_SIZE as i64 - 1).saturating_mul(i64::from(interval));
+        (i64::from(frame).saturating_sub(window)).clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+            as Frame
     }
 
     fn compare_local_checksums_against_peers(&mut self) {
@@ -1353,11 +1410,9 @@ impl<T: Config> P2PSession<T> {
     fn check_checksum_send_interval(&mut self) {
         match self.desync_detection {
             DesyncDetection::On { interval } => {
-                let frame_to_send = if self.last_sent_checksum_frame == NULL_FRAME {
-                    interval as i32
-                } else {
-                    self.last_sent_checksum_frame + interval as i32
-                };
+                let interval = Self::checksum_interval(interval);
+                let frame_to_send =
+                    Self::next_checksum_frame(self.last_sent_checksum_frame, interval);
 
                 if frame_to_send <= self.sync_layer.last_confirmed_frame() {
                     let Some(cell) =
@@ -1383,8 +1438,8 @@ impl<T: Config> P2PSession<T> {
                         self.local_checksum_history.insert(checksum_frame, checksum);
 
                         if self.local_checksum_history.len() > MAX_CHECKSUM_HISTORY_SIZE {
-                            let oldest_frame_to_keep = checksum_frame
-                                - (MAX_CHECKSUM_HISTORY_SIZE as i32 - 1) * interval as i32;
+                            let oldest_frame_to_keep =
+                                Self::checksum_history_floor(checksum_frame, interval);
                             self.local_checksum_history
                                 .retain(|&frame, _| frame >= oldest_frame_to_keep);
                         }
@@ -1393,5 +1448,178 @@ impl<T: Config> P2PSession<T> {
             }
             DesyncDetection::Off => (),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::messages::Message;
+    use crate::PredictRepeatLast;
+    use std::net::SocketAddr;
+
+    struct NoopSocket;
+
+    impl NonBlockingSocket<SocketAddr> for NoopSocket {
+        fn send_to(&mut self, _msg: &Message, _addr: &SocketAddr) {}
+        fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+            Vec::new()
+        }
+    }
+
+    struct TestConfig;
+
+    impl Config for TestConfig {
+        type Input = u8;
+        type InputPredictor = PredictRepeatLast;
+        type State = ();
+        type Address = SocketAddr;
+    }
+
+    fn session() -> P2PSession<TestConfig> {
+        P2PSession::new(
+            1,
+            8,
+            Box::new(NoopSocket),
+            PlayerRegistry::new(),
+            false,
+            DesyncDetection::Off,
+            0,
+            60,
+            false,
+            Duration::from_millis(2000),
+            Duration::from_millis(500),
+        )
+    }
+
+    #[test]
+    fn adjust_gamestate_ignores_future_or_null_load_frames() {
+        let mut session = session();
+        let mut requests = Vec::new();
+
+        // current frame is 0, so this frame has not been simulated yet
+        session.adjust_gamestate(1, 0, &mut requests);
+        assert!(requests.is_empty());
+
+        // no saved frame exists yet
+        session.adjust_gamestate(NULL_FRAME, 0, &mut requests);
+        assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn frames_since_saved_saturates_at_null_sentinel() {
+        assert_eq!(
+            P2PSession::<TestConfig>::frames_since_saved(Frame::MAX, NULL_FRAME),
+            Frame::MAX
+        );
+    }
+
+    #[test]
+    fn recommendation_deadline_saturates() {
+        assert_eq!(
+            P2PSession::<TestConfig>::recommendation_deadline(Frame::MAX),
+            Frame::MAX
+        );
+    }
+
+    #[test]
+    fn checksum_arithmetic_saturates() {
+        assert_eq!(
+            P2PSession::<TestConfig>::checksum_interval(u32::MAX),
+            Frame::MAX,
+            "oversized interval clamps to the frame limit"
+        );
+        assert_eq!(
+            P2PSession::<TestConfig>::next_checksum_frame(NULL_FRAME, Frame::MAX),
+            Frame::MAX
+        );
+        assert_eq!(
+            P2PSession::<TestConfig>::next_checksum_frame(Frame::MAX - 5, 60),
+            Frame::MAX,
+            "next checksum frame saturates"
+        );
+        assert_eq!(
+            P2PSession::<TestConfig>::checksum_history_floor(Frame::MIN, Frame::MAX),
+            Frame::MIN,
+            "history floor saturates"
+        );
+    }
+
+    #[test]
+    fn confirmed_frame_cannot_exceed_current_frame() {
+        let mut session = session();
+        session
+            .sync_layer
+            .add_remote_input(0, PlayerInput::new(0, 0u8));
+        session.local_connect_status[0] = ConnectionStatus {
+            disconnected: false,
+            last_frame: i32::MAX,
+        };
+        assert_eq!(
+            session.confirmed_frame(),
+            session.sync_layer.current_frame()
+        );
+    }
+
+    #[test]
+    fn peer_checksum_frames_are_compared_without_panicking() {
+        let mut session = session();
+        let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+        let host = crate::network::protocol::UdpProtocol::new(
+            vec![0],
+            addr,
+            1,
+            0,
+            Duration::from_millis(2000),
+            Duration::from_millis(500),
+            60,
+            DesyncDetection::On { interval: 1 },
+        );
+        session.player_reg.remotes.insert(addr, host);
+        session.desync_detection = DesyncDetection::On { interval: 1 };
+
+        for _ in 0..10 {
+            session.sync_layer.advance_frame();
+        }
+        session.sync_layer.set_last_confirmed_frame(5, false);
+        session.local_checksum_history.insert(4, 10);
+
+        {
+            let remote = session.player_reg.remotes.get_mut(&addr).unwrap();
+            remote.pending_checksums.insert(4, 11); // mismatching, confirmed
+            remote.pending_checksums.insert(5, 12); // not yet confirmed
+            remote.pending_checksums.insert(i32::MAX, 13); // hostile future frame
+        }
+
+        session.compare_local_checksums_against_peers();
+
+        assert!(session
+            .event_queue
+            .iter()
+            .any(|event| matches!(event, GgrsEvent::DesyncDetected { frame: 4, .. })));
+        let remote = session.player_reg.remotes.get(&addr).unwrap();
+        assert!(!remote.pending_checksums.contains_key(&4));
+        assert!(remote.pending_checksums.contains_key(&5));
+        assert!(remote.pending_checksums.contains_key(&i32::MAX));
+    }
+
+    #[test]
+    fn peer_status_cannot_confirm_unstored_inputs() {
+        let mut session = session();
+        session.local_connect_status[0] = ConnectionStatus {
+            disconnected: false,
+            last_frame: i32::MAX,
+        };
+        assert_eq!(session.confirmed_frame(), NULL_FRAME);
+    }
+
+    #[test]
+    fn confirmed_frame_is_null_when_every_player_is_disconnected() {
+        let mut session = session();
+        session.local_connect_status[0] = ConnectionStatus {
+            disconnected: true,
+            last_frame: i32::MAX,
+        };
+        assert_eq!(session.confirmed_frame(), NULL_FRAME);
     }
 }

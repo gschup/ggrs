@@ -10,6 +10,7 @@ use crate::{
     Config, Frame, GgrsError, GgrsEvent, GgrsRequest, InputStatus, NetworkStats, NonBlockingSocket,
     SessionState, NULL_FRAME,
 };
+use tracing::warn;
 
 // The amount of frames the spectator advances in a normal step.
 const NORMAL_SPEED: usize = 1;
@@ -78,12 +79,10 @@ impl<T: Config> SpectatorSession<T> {
     /// Both `last_recv_frame` and `current_frame` are initialised to `NULL_FRAME` (-1),
     /// so this returns `0` before any input has arrived from the host, which is correct:
     /// neither side has advanced yet.  Once the session is running, the invariant
-    /// `last_recv_frame >= current_frame` is maintained by the session, so the result
-    /// is always non-negative.
+    /// `last_recv_frame >= current_frame` is maintained by the session. Saturation keeps
+    /// the accessor panic-free if a custom socket or future change violates it.
     pub fn frames_behind_host(&self) -> usize {
-        let diff = self.last_recv_frame - self.current_frame;
-        assert!(diff >= 0);
-        diff as usize
+        self.last_recv_frame.saturating_sub(self.current_frame) as usize
     }
 
     /// Used to fetch some statistics about the quality of the network connection.
@@ -132,7 +131,12 @@ impl<T: Config> SpectatorSession<T> {
 
         for _ in 0..frames_to_advance {
             // get inputs for the next frame
-            let frame_to_grab = self.current_frame + 1;
+            let frame_to_grab =
+                self.current_frame
+                    .checked_add(1)
+                    .ok_or_else(|| GgrsError::InvalidRequest {
+                        info: "Spectator reached the maximum frame number.".to_owned(),
+                    })?;
             let synced_inputs = self.inputs_at_frame(frame_to_grab)?;
 
             requests.push(GgrsRequest::AdvanceFrame {
@@ -261,6 +265,20 @@ impl<T: Config> SpectatorSession<T> {
             }
             // add the input and all associated information
             Event::Input { input, player } => {
+                if player >= self.num_players {
+                    warn!(
+                        "Ignoring spectator input for invalid player index {player} (num_players {})",
+                        self.num_players
+                    );
+                    return;
+                }
+                if input.frame < self.last_recv_frame {
+                    warn!(
+                        "Ignoring out-of-order spectator input for frame {} (last received {})",
+                        input.frame, self.last_recv_frame
+                    );
+                    return;
+                }
                 // save the input
                 let num_players = self.num_players;
                 let row = self
@@ -268,7 +286,6 @@ impl<T: Config> SpectatorSession<T> {
                     .entry(input.frame)
                     .or_insert_with(|| vec![PlayerInput::blank_input(NULL_FRAME); num_players]);
                 row[player] = input;
-                assert!(input.frame >= self.last_recv_frame);
                 self.last_recv_frame = input.frame;
 
                 // update the frame advantage
@@ -285,5 +302,94 @@ impl<T: Config> SpectatorSession<T> {
         while self.event_queue.len() > MAX_EVENT_QUEUE_SIZE {
             self.event_queue.pop_front();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::messages::Message;
+    use crate::network::protocol::UdpProtocol;
+    use crate::{DesyncDetection, PredictRepeatLast};
+    use instant::Duration;
+    use std::net::SocketAddr;
+
+    struct NoopSocket;
+
+    impl NonBlockingSocket<SocketAddr> for NoopSocket {
+        fn send_to(&mut self, _msg: &Message, _addr: &SocketAddr) {}
+        fn receive_all_messages(&mut self) -> Vec<(SocketAddr, Message)> {
+            Vec::new()
+        }
+    }
+
+    struct TestConfig;
+
+    impl Config for TestConfig {
+        type Input = u8;
+        type InputPredictor = PredictRepeatLast;
+        type State = ();
+        type Address = SocketAddr;
+    }
+
+    fn session() -> SpectatorSession<TestConfig> {
+        let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+        let host = UdpProtocol::new(
+            vec![0],
+            addr,
+            1,
+            1,
+            Duration::from_millis(2000),
+            Duration::from_millis(500),
+            60,
+            DesyncDetection::Off,
+        );
+        SpectatorSession::new(1, Box::new(NoopSocket), host, 10, 1)
+    }
+
+    #[test]
+    fn spectator_advance_at_frame_limit_errors_without_overflow() {
+        let mut session = session();
+        session.state = SessionState::Running;
+        session.current_frame = Frame::MAX;
+        session.last_recv_frame = Frame::MAX;
+        assert!(matches!(
+            session.advance_frame(),
+            Err(GgrsError::InvalidRequest { .. })
+        ));
+    }
+
+    #[test]
+    fn spectator_input_ingestion_rejects_invalid_players_and_stale_frames() {
+        let mut session = session();
+        let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+        session.handle_event(
+            Event::Input {
+                input: PlayerInput::new(0, 0u8),
+                player: 1,
+            },
+            addr,
+        );
+        assert!(session.inputs.is_empty());
+
+        session.handle_event(
+            Event::Input {
+                input: PlayerInput::new(2, 1u8),
+                player: 0,
+            },
+            addr,
+        );
+        assert!(session.inputs.contains_key(&2));
+
+        session.handle_event(
+            Event::Input {
+                input: PlayerInput::new(1, 2u8),
+                player: 0,
+            },
+            addr,
+        );
+        assert!(!session.inputs.contains_key(&1));
+        assert_eq!(session.inputs.len(), 1);
     }
 }

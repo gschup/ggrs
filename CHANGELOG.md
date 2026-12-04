@@ -6,6 +6,7 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 
 ### Breaking changes
 - breaking: input packets now carry the frame their inputs are encoded against. Peers and spectators must run the same GGRS version to connect
+- breaking: delta-compression length prefixes are now u32 instead of u16, so serialized inputs larger than 64 KiB are represented correctly; peers must run matching versions
 
 ### Bug fixes
 - fix: input packets are no longer thrown away when a peer resends from its first input before hearing an ack (with input delay above 0), or when it encodes against an input more than `2 * max_prediction` frames old (on slow connections)
@@ -21,6 +22,24 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 - fix: peer-claimed connection frames no longer overflow input-sequence, disconnect, or outgoing-frame arithmetic; mismatched inputs are ignored with a warning
 - fix: input packets that jump more than the bounded pending-output window ahead of the last received frame are discarded instead of pushing frame counters into the future
 - fix: time-sync averaging uses i64 sums so extreme peer RTT samples cannot overflow the frame-advantage average
+- fix: `confirmed_frame()` returns `NULL_FRAME` instead of panicking when every registered remote player is disconnected
+- fix: spectator `frames_behind_host()` saturates and out-of-order spectator inputs are ignored instead of asserting
+- fix: input packets that expand to more than the bounded pending-output window are discarded before processing
+- fix: RLE input streams are validated against a decoded-size limit before `bitfield_rle::decode`, preventing truncated-varint panics and attacker-chosen allocations
+- fix: a remote input rejected by the input queue no longer advances the peer connection status past data that was never stored
+- fix: `confirmed_frame()` is capped at the session's current frame, so a peer-claimed future frame cannot skip un-simulated game state
+- fix: per-player input decoding is limited to the player byte slice, so a hostile length prefix cannot force a large allocation in a custom `Input` deserializer
+- fix: input compression uses a u32 length prefix, preventing silent truncation of large serialized inputs
+- fix: desync-detection interval and checksum-history arithmetic saturate instead of overflowing on extreme intervals or frame counters
+- fix: `confirmed_frame()` only confirms input frames that are actually stored in each player queue, so peer-claimed status cannot trigger missing-input panics
+- fix: spectator frame advancement checks for the frame limit instead of overflowing at `i32::MAX`
+- fix: sparse-saving frame-gap calculation saturates when the last saved frame is `NULL_FRAME`, avoiding an overflow at the frame limit
+- fix: rollback skips loading a `NULL_FRAME` or a not-yet-simulated future frame instead of underflowing or tripping `load_frame` bounds assertions
+- fix: discarding confirmed frames on an empty input queue no longer marks a phantom input as present
+- fix: spectator input ingestion rejects invalid player indices and stale frames before creating an input row
+- fix: checksum reports for negative frames are ignored, keeping peer-provided checksum state free of invalid frames
+- fix: sync-layer frame advancement and wait-recommendation deadlines saturate at the frame limit instead of overflowing in long-running sessions
+- fix: maximum prediction and sync-test check windows are rejected when they exceed the signed frame range, preventing usize-to-i32 wraparound
 
 ### Improvements
 - feat: late spectators - spectators can now follow the game state even when significantly behind the host, catching up within the buffer limits

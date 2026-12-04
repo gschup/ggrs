@@ -85,6 +85,14 @@ fn test_advance_frames_with_delayed_input() -> Result<(), GgrsError> {
 }
 
 #[test]
+fn test_max_prediction_beyond_frame_limit_is_rejected() {
+    let result = SessionBuilder::<StubConfig>::new()
+        .with_max_prediction_window(i32::MAX as usize + 1)
+        .start_synctest_session();
+    assert!(matches!(result, Err(GgrsError::InvalidRequest { .. })));
+}
+
+#[test]
 fn test_builder_sparse_saving_errors_for_synctest() {
     let result = SessionBuilder::<StubConfig>::new()
         .with_sparse_saving_mode(true)

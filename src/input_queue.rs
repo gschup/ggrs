@@ -72,6 +72,10 @@ impl<T: Config> InputQueue<T> {
         self.first_incorrect_frame
     }
 
+    pub(crate) fn last_added_frame(&self) -> Frame {
+        self.last_added_frame
+    }
+
     /// Changes the frame delay and returns any fill inputs that were implicitly added to bridge the
     /// gap. The caller is responsible for sending these to remote peers so they see consecutive
     /// frame numbers.
@@ -112,6 +116,15 @@ impl<T: Config> InputQueue<T> {
 
     /// Discards confirmed frames up to given `frame` from the queue. All confirmed frames are guaranteed to be synchronized between players, so there is no need to save the inputs anymore.
     pub(crate) fn discard_confirmed_frames(&mut self, mut frame: Frame) {
+        // With no stored input, `last_added_frame` is NULL_FRAME and any
+        // non-negative frame would take the "delete all but most recent" path,
+        // setting `length` to 1 for an empty queue.
+        if self.last_added_frame == NULL_FRAME {
+            self.tail = self.head;
+            self.length = 0;
+            return;
+        }
+
         // we only drop frames until the last frame that was requested, otherwise we might delete data still needed
         if self.last_requested_frame != NULL_FRAME {
             frame = cmp::min(frame, self.last_requested_frame);
@@ -445,6 +458,14 @@ mod input_queue_tests {
         let confirmed = queue.confirmed_input(3);
         assert_eq!(confirmed.frame, 3);
         assert_eq!(confirmed.input.inp, 30);
+    }
+
+    #[test]
+    fn test_discard_confirmed_frames_on_empty_queue_keeps_length_zero() {
+        let mut queue = InputQueue::<TestConfig>::new();
+        queue.discard_confirmed_frames(0);
+        assert_eq!(queue.length, 0);
+        assert_eq!(queue.tail, queue.head);
     }
 
     #[test]

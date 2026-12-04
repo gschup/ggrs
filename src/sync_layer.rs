@@ -198,7 +198,10 @@ impl<T: Config> SyncLayer<T> {
     }
 
     pub(crate) fn advance_frame(&mut self) {
-        self.current_frame += 1;
+        // Saturating here keeps a very long-running session from wrapping the
+        // frame counter into negative values; callers should end the match
+        // long before i32::MAX.
+        self.current_frame = self.current_frame.saturating_add(1);
     }
 
     pub(crate) fn save_current_state(&mut self) -> GgrsRequest<T> {
@@ -272,8 +275,13 @@ impl<T: Config> SyncLayer<T> {
         &mut self,
         player_handle: PlayerHandle,
         input: PlayerInput<T::Input>,
-    ) {
-        self.input_queues[player_handle].add_input(input);
+    ) -> Frame {
+        self.input_queues[player_handle].add_input(input)
+    }
+
+    /// Returns the newest input actually stored for a player.
+    pub(crate) fn last_added_frame(&self, player_handle: PlayerHandle) -> Frame {
+        self.input_queues[player_handle].last_added_frame()
     }
 
     /// Returns inputs for all players for the current frame of the sync layer. If there are none for a specific player, return predictions.
@@ -475,6 +483,19 @@ mod sync_layer_tests {
     // SyncLayer tests
 
     #[test]
+    fn test_rejected_remote_input_returns_null_frame() {
+        let mut sync_layer = SyncLayer::<TestConfig>::new(1, 8);
+        assert_eq!(
+            sync_layer.add_remote_input(0, PlayerInput::new(0, TestInput { inp: 1 })),
+            0
+        );
+        assert_eq!(
+            sync_layer.add_remote_input(0, PlayerInput::new(1000, TestInput { inp: 2 })),
+            NULL_FRAME
+        );
+    }
+
+    #[test]
     fn test_different_delays() {
         let mut sync_layer = SyncLayer::<TestConfig>::new(2, 8);
         let p1_delay = 2;
@@ -509,6 +530,14 @@ mod sync_layer_tests {
 
     fn make_connect_status(n: usize) -> Vec<ConnectionStatus> {
         vec![ConnectionStatus::default(); n]
+    }
+
+    #[test]
+    fn test_advance_frame_saturates_at_frame_limit() {
+        let mut sync_layer = SyncLayer::<TestConfig>::new(1, 8);
+        sync_layer.current_frame = Frame::MAX;
+        sync_layer.advance_frame();
+        assert_eq!(sync_layer.current_frame(), Frame::MAX);
     }
 
     #[test]

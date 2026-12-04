@@ -1,3 +1,5 @@
+use bincode::Options as _;
+
 use crate::frame_info::PlayerInput;
 use crate::network::compression::{decode, encode};
 use crate::network::messages::{
@@ -116,7 +118,16 @@ impl InputBytes {
             let start = p * size;
             let end = start + size;
             let player_byte_slice = &self.bytes[start..end];
-            let input: T::Input = bincode::deserialize(player_byte_slice)
+            // Preserve bincode's fixed-int wire format and trailing-byte
+            // behaviour, but bound decoding to the per-player slice so a
+            // hostile length prefix cannot force a large allocation inside a
+            // custom Input deserializer.
+            let decoder = bincode::DefaultOptions::new()
+                .with_fixint_encoding()
+                .with_limit(player_byte_slice.len() as u64)
+                .allow_trailing_bytes();
+            let input: T::Input = decoder
+                .deserialize(player_byte_slice)
                 .map_err(|e| format!("failed to deserialize input for player {p}: {e}"))?;
             player_inputs.push(PlayerInput::new(self.frame, input));
         }
@@ -771,6 +782,18 @@ impl<T: Config> UdpProtocol<T> {
                 }
             };
 
+            // The sender keeps at most PENDING_OUTPUT_SIZE inputs in flight.
+            // Reject packets that expand beyond that instead of processing an
+            // arbitrarily large decoded stream.
+            if recv_inputs.len() > PENDING_OUTPUT_SIZE {
+                warn!(
+                    "Discarding input packet with {} decoded inputs; limit is {}",
+                    recv_inputs.len(),
+                    PENDING_OUTPUT_SIZE
+                );
+                return;
+            }
+
             // Frame numbers are i32. Reject a packet whose decoded input count
             // would overflow past i32::MAX instead of panicking in the loop.
             let last_offset = i32::try_from(recv_inputs.len())
@@ -865,6 +888,14 @@ impl<T: Config> UdpProtocol<T> {
             return;
         };
 
+        if body.frame < 0 {
+            warn!(
+                "Ignoring checksum report for invalid negative frame {}",
+                body.frame
+            );
+            return;
+        }
+
         if self.pending_checksums.len() >= MAX_CHECKSUM_HISTORY_SIZE {
             // Use i64 and saturating arithmetic: `body.frame` is peer-controlled
             // and may be near i32::MIN, and `interval` may be large.
@@ -911,6 +942,39 @@ mod protocol_tests {
         type Address = SocketAddr;
     }
 
+    /// A Copy input with a deliberately fallible, allocating deserializer, used
+    /// to verify that per-player decoding is bounded.
+    #[derive(Copy, Clone, PartialEq, Default)]
+    struct AllocInput(u8);
+
+    impl Serialize for AllocInput {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            serializer.serialize_u8(self.0)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for AllocInput {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            let bytes = Vec::<u8>::deserialize(deserializer)?;
+            Ok(Self(bytes.first().copied().unwrap_or(0)))
+        }
+    }
+
+    struct AllocConfig;
+
+    impl Config for AllocConfig {
+        type Input = AllocInput;
+        type InputPredictor = PredictRepeatLast;
+        type State = ();
+        type Address = SocketAddr;
+    }
+
     fn localhost(port: u16) -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
     }
@@ -952,14 +1016,22 @@ mod protocol_tests {
     }
 
     #[test]
-    fn checksum_report_with_extreme_frame_does_not_overflow() {
+    fn checksum_report_with_extreme_interval_does_not_overflow() {
         let mut protocol = running_protocol(vec![0], 1);
-        protocol.desync_detection = DesyncDetection::On { interval: 1 };
+        protocol.desync_detection = DesyncDetection::On { interval: u32::MAX };
         for frame in 0..MAX_CHECKSUM_HISTORY_SIZE as Frame {
             protocol.pending_checksums.insert(frame, 0);
         }
-        protocol.handle_message(&checksum_message(i32::MIN, 0));
-        assert!(protocol.pending_checksums.contains_key(&i32::MIN));
+        protocol.handle_message(&checksum_message(0, 0));
+        assert!(protocol.pending_checksums.contains_key(&0));
+    }
+
+    #[test]
+    fn checksum_report_for_negative_frame_is_ignored() {
+        let mut protocol = running_protocol(vec![0], 1);
+        protocol.desync_detection = DesyncDetection::On { interval: 1 };
+        protocol.handle_message(&checksum_message(NULL_FRAME, 0));
+        assert!(protocol.pending_checksums.is_empty());
     }
 
     #[test]
@@ -973,6 +1045,36 @@ mod protocol_tests {
     }
 
     #[test]
+    fn per_player_input_decode_is_bounded() {
+        let input = InputBytes {
+            frame: 0,
+            // A Vec length prefix of u64::MAX with no payload.
+            bytes: u64::MAX.to_le_bytes().to_vec(),
+        };
+        assert!(input.to_player_inputs::<AllocConfig>(1).is_err());
+    }
+
+    #[test]
+    fn oversized_decoded_input_stream_is_dropped() {
+        let mut protocol = running_protocol(vec![0], 1);
+        let blank = blank_input(&protocol);
+        let inputs: Vec<Vec<u8>> = (0..129).map(test_input).collect();
+        let msg = input_message(Input {
+            peer_connect_status: vec![ConnectionStatus::default(); 1],
+            disconnect_requested: false,
+            start_frame: 0,
+            ack_frame: NULL_FRAME,
+            base_frame: NULL_FRAME,
+            bytes: encode(&blank, inputs.iter()),
+        });
+
+        protocol.handle_message(&msg);
+
+        assert_eq!(protocol.last_recv_frame, NULL_FRAME);
+        assert!(protocol.event_queue.is_empty());
+    }
+
+    #[test]
     fn network_stats_survive_a_backward_clock() {
         let mut protocol = running_protocol(vec![0], 1);
         protocol.stats_start_time = u128::MAX;
@@ -980,6 +1082,71 @@ mod protocol_tests {
             protocol.network_stats(),
             Err(GgrsError::NotEnoughData)
         ));
+    }
+
+    #[test]
+    fn malformed_messages_do_not_panic() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut state = 0x1234_5678u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        for _ in 0..2000 {
+            let mut protocol = running_protocol(vec![0], 1);
+            let statuses = match next() % 3 {
+                0 => Vec::new(),
+                1 => vec![ConnectionStatus::default()],
+                _ => vec![
+                    ConnectionStatus {
+                        disconnected: next() % 2 == 0,
+                        last_frame: next() as i32,
+                    };
+                    2
+                ],
+            };
+            let bytes: Vec<u8> = (0..(next() % 32)).map(|_| next() as u8).collect();
+            let body = match next() % 8 {
+                0 => MessageBody::Input(Input {
+                    peer_connect_status: statuses,
+                    disconnect_requested: next() % 2 == 0,
+                    start_frame: next() as i32,
+                    ack_frame: next() as i32,
+                    base_frame: next() as i32,
+                    bytes,
+                }),
+                1 => MessageBody::InputAck(InputAck {
+                    ack_frame: next() as i32,
+                }),
+                2 => MessageBody::QualityReport(QualityReport {
+                    frame_advantage: next() as i16,
+                    ping: next() as u128,
+                }),
+                3 => MessageBody::QualityReply(QualityReply {
+                    pong: next() as u128,
+                }),
+                4 => MessageBody::ChecksumReport(ChecksumReport {
+                    frame: next() as i32,
+                    checksum: next() as u128,
+                }),
+                5 => MessageBody::SyncRequest(SyncRequest {
+                    random_request: next() as u32,
+                }),
+                6 => MessageBody::SyncReply(SyncReply {
+                    random_reply: next() as u32,
+                }),
+                _ => MessageBody::KeepAlive,
+            };
+            let message = Message {
+                header: MessageHeader { magic: 0 },
+                body,
+            };
+            let result = catch_unwind(AssertUnwindSafe(|| protocol.handle_message(&message)));
+            assert!(result.is_ok(), "malformed message panicked: {message:?}");
+        }
     }
 
     #[test]

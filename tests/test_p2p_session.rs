@@ -374,6 +374,20 @@ fn test_desync_detection_with_sparse_saving_no_panic() -> Result<(), GgrsError> 
 
 #[test]
 #[serial]
+fn test_max_prediction_beyond_frame_limit_is_rejected() {
+    let socket = UdpNonBlockingSocket::bind_to_port(7783).unwrap();
+    let result = SessionBuilder::<StubConfig>::new()
+        .with_max_prediction_window(i32::MAX as usize + 1)
+        .add_player(PlayerType::Local, 0)
+        .unwrap()
+        .add_player(PlayerType::Remote(stubs::localhost(8884)), 1)
+        .unwrap()
+        .start_p2p_session(socket);
+    assert!(matches!(result, Err(GgrsError::InvalidRequest { .. })));
+}
+
+#[test]
+#[serial]
 fn test_input_delay_beyond_queue_is_rejected() {
     let socket = UdpNonBlockingSocket::bind_to_port(7780).unwrap();
     let error = match SessionBuilder::<StubConfig>::new()
@@ -398,6 +412,24 @@ fn test_set_input_delay_beyond_queue_is_rejected() {
         .set_input_delay(0, usize::MAX)
         .expect_err("oversized input delay must be rejected");
     assert!(matches!(error, GgrsError::InvalidRequest { .. }));
+}
+
+#[test]
+#[serial]
+fn test_confirmed_frame_after_all_remotes_disconnect() {
+    let socket = UdpNonBlockingSocket::bind_to_port(7782).unwrap();
+    let mut session = SessionBuilder::<StubConfig>::new()
+        .add_player(PlayerType::Remote(stubs::localhost(8882)), 0)
+        .unwrap()
+        .add_player(PlayerType::Remote(stubs::localhost(8883)), 1)
+        .unwrap()
+        .start_p2p_session(socket)
+        .unwrap();
+
+    session.disconnect_player(0).unwrap();
+    session.disconnect_player(1).unwrap();
+
+    assert_eq!(session.confirmed_frame(), ggrs::NULL_FRAME);
 }
 
 #[test]
