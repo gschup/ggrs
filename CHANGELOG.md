@@ -35,6 +35,7 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 - fix: spectator frame advancement checks for the frame limit instead of overflowing at `i32::MAX`
 - fix: sparse-saving frame-gap calculation saturates when the last saved frame is `NULL_FRAME`, avoiding an overflow at the frame limit
 - fix: rollback skips loading a `NULL_FRAME` or a not-yet-simulated future frame instead of underflowing or tripping `load_frame` bounds assertions
+- fix: discarding confirmed frames on an empty input queue no longer marks a phantom input as present
 - fix: spectator input ingestion rejects invalid player indices and stale frames before creating an input row
 - fix: checksum reports for negative frames are ignored, keeping peer-provided checksum state free of invalid frames
 - fix: sync-layer frame advancement and wait-recommendation deadlines saturate at the frame limit instead of overflowing in long-running sessions
