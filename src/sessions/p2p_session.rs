@@ -1213,7 +1213,8 @@ impl<T: Config> P2PSession<T> {
         if self.sync_layer.current_frame() > self.next_recommended_sleep
             && self.frames_ahead >= MIN_RECOMMENDATION as i32
         {
-            self.next_recommended_sleep = self.sync_layer.current_frame() + RECOMMENDATION_INTERVAL;
+            self.next_recommended_sleep =
+                Self::recommendation_deadline(self.sync_layer.current_frame());
             self.event_queue.push_back(GgrsEvent::WaitRecommendation {
                 skip_frames: self
                     .frames_ahead
@@ -1331,6 +1332,10 @@ impl<T: Config> P2PSession<T> {
         while self.event_queue.len() > MAX_EVENT_QUEUE_SIZE {
             self.event_queue.pop_front();
         }
+    }
+
+    fn recommendation_deadline(current: Frame) -> Frame {
+        current.saturating_add(RECOMMENDATION_INTERVAL)
     }
 
     fn checksum_interval(interval: u32) -> Frame {
@@ -1469,6 +1474,14 @@ mod tests {
             Duration::from_millis(2000),
             Duration::from_millis(500),
         )
+    }
+
+    #[test]
+    fn recommendation_deadline_saturates() {
+        assert_eq!(
+            P2PSession::<TestConfig>::recommendation_deadline(Frame::MAX),
+            Frame::MAX
+        );
     }
 
     #[test]

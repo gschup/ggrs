@@ -34,6 +34,7 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 - fix: `confirmed_frame()` only confirms input frames that are actually stored in each player queue, so peer-claimed status cannot trigger missing-input panics
 - fix: spectator input ingestion rejects invalid player indices and stale frames before creating an input row
 - fix: checksum reports for negative frames are ignored, keeping peer-provided checksum state free of invalid frames
+- fix: sync-layer frame advancement and wait-recommendation deadlines saturate at the frame limit instead of overflowing in long-running sessions
 
 ### Improvements
 - feat: late spectators - spectators can now follow the game state even when significantly behind the host, catching up within the buffer limits

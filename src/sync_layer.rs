@@ -198,7 +198,10 @@ impl<T: Config> SyncLayer<T> {
     }
 
     pub(crate) fn advance_frame(&mut self) {
-        self.current_frame += 1;
+        // Saturating here keeps a very long-running session from wrapping the
+        // frame counter into negative values; callers should end the match
+        // long before i32::MAX.
+        self.current_frame = self.current_frame.saturating_add(1);
     }
 
     pub(crate) fn save_current_state(&mut self) -> GgrsRequest<T> {
@@ -527,6 +530,14 @@ mod sync_layer_tests {
 
     fn make_connect_status(n: usize) -> Vec<ConnectionStatus> {
         vec![ConnectionStatus::default(); n]
+    }
+
+    #[test]
+    fn test_advance_frame_saturates_at_frame_limit() {
+        let mut sync_layer = SyncLayer::<TestConfig>::new(1, 8);
+        sync_layer.current_frame = Frame::MAX;
+        sync_layer.advance_frame();
+        assert_eq!(sync_layer.current_frame(), Frame::MAX);
     }
 
     #[test]
