@@ -131,7 +131,12 @@ impl<T: Config> SpectatorSession<T> {
 
         for _ in 0..frames_to_advance {
             // get inputs for the next frame
-            let frame_to_grab = self.current_frame + 1;
+            let frame_to_grab =
+                self.current_frame
+                    .checked_add(1)
+                    .ok_or_else(|| GgrsError::InvalidRequest {
+                        info: "Spectator reached the maximum frame number.".to_owned(),
+                    })?;
             let synced_inputs = self.inputs_at_frame(frame_to_grab)?;
 
             requests.push(GgrsRequest::AdvanceFrame {
@@ -340,6 +345,18 @@ mod tests {
             DesyncDetection::Off,
         );
         SpectatorSession::new(1, Box::new(NoopSocket), host, 10, 1)
+    }
+
+    #[test]
+    fn spectator_advance_at_frame_limit_errors_without_overflow() {
+        let mut session = session();
+        session.state = SessionState::Running;
+        session.current_frame = Frame::MAX;
+        session.last_recv_frame = Frame::MAX;
+        assert!(matches!(
+            session.advance_frame(),
+            Err(GgrsError::InvalidRequest { .. })
+        ));
     }
 
     #[test]

@@ -32,6 +32,7 @@ In this document, all notable changes are listed, including bug fixes, breaking 
 - fix: input compression uses a u32 length prefix, preventing silent truncation of large serialized inputs
 - fix: desync-detection interval and checksum-history arithmetic saturate instead of overflowing on extreme intervals or frame counters
 - fix: `confirmed_frame()` only confirms input frames that are actually stored in each player queue, so peer-claimed status cannot trigger missing-input panics
+- fix: spectator frame advancement checks for the frame limit instead of overflowing at `i32::MAX`
 - fix: spectator input ingestion rejects invalid player indices and stale frames before creating an input row
 - fix: checksum reports for negative frames are ignored, keeping peer-provided checksum state free of invalid frames
 - fix: sync-layer frame advancement and wait-recommendation deadlines saturate at the frame limit instead of overflowing in long-running sessions
