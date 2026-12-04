@@ -374,6 +374,20 @@ fn test_desync_detection_with_sparse_saving_no_panic() -> Result<(), GgrsError> 
 
 #[test]
 #[serial]
+fn test_max_prediction_beyond_frame_limit_is_rejected() {
+    let socket = UdpNonBlockingSocket::bind_to_port(7783).unwrap();
+    let result = SessionBuilder::<StubConfig>::new()
+        .with_max_prediction_window(i32::MAX as usize + 1)
+        .add_player(PlayerType::Local, 0)
+        .unwrap()
+        .add_player(PlayerType::Remote(stubs::localhost(8884)), 1)
+        .unwrap()
+        .start_p2p_session(socket);
+    assert!(matches!(result, Err(GgrsError::InvalidRequest { .. })));
+}
+
+#[test]
+#[serial]
 fn test_input_delay_beyond_queue_is_rejected() {
     let socket = UdpNonBlockingSocket::bind_to_port(7780).unwrap();
     let error = match SessionBuilder::<StubConfig>::new()

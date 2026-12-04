@@ -21,6 +21,8 @@ const DEFAULT_CHECK_DISTANCE: usize = 2;
 const DEFAULT_MAX_FRAMES_BEHIND: usize = 10;
 // The amount of frames the spectator advances in a single step if too far behind
 const DEFAULT_CATCHUP_SPEED: usize = 1;
+/// Prediction/check windows are converted to the signed `Frame` type.
+const MAX_FRAME_WINDOW: usize = i32::MAX as usize;
 // The amount of events a spectator can buffer; should never be an issue if the user polls the events at every step
 pub(crate) const MAX_EVENT_QUEUE_SIZE: usize = 100;
 
@@ -139,7 +141,8 @@ impl<T: Config> SessionBuilder<T> {
         Ok(())
     }
 
-    /// Change the maximum prediction window. Default is 8.
+    /// Change the maximum prediction window. Default is 8. Values larger than
+    /// `i32::MAX` are rejected when the session starts.
     ///
     /// ## Lockstep mode
     ///
@@ -322,6 +325,14 @@ impl<T: Config> SessionBuilder<T> {
         mut self,
         socket: impl NonBlockingSocket<T::Address> + 'static,
     ) -> Result<P2PSession<T>, GgrsError> {
+        if self.max_prediction > MAX_FRAME_WINDOW {
+            return Err(GgrsError::InvalidRequest {
+                info: format!(
+                    "Max prediction window {} exceeds the maximum of {MAX_FRAME_WINDOW} frames.",
+                    self.max_prediction
+                ),
+            });
+        }
         if self.input_delay > MAX_INPUT_DELAY {
             return Err(GgrsError::InvalidRequest {
                 info: format!(
@@ -436,6 +447,13 @@ impl<T: Config> SessionBuilder<T> {
     ///
     /// [`InvalidRequest`]: GgrsError::InvalidRequest
     pub fn start_synctest_session(self) -> Result<SyncTestSession<T>, GgrsError> {
+        if self.max_prediction > MAX_FRAME_WINDOW || self.check_dist > MAX_FRAME_WINDOW {
+            return Err(GgrsError::InvalidRequest {
+                info: format!(
+                    "Prediction/check window exceeds the maximum of {MAX_FRAME_WINDOW} frames."
+                ),
+            });
+        }
         if self.input_delay > MAX_INPUT_DELAY {
             return Err(GgrsError::InvalidRequest {
                 info: format!(
