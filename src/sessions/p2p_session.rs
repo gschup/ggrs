@@ -1231,7 +1231,9 @@ impl<T: Config> P2PSession<T> {
         requests: &mut Vec<GgrsRequest<T>>,
     ) {
         // in sparse saving mode, we need to make sure not to lose the last saved frame
-        if self.sync_layer.current_frame() - last_saved >= self.max_prediction as i32 {
+        if Self::frames_since_saved(self.sync_layer.current_frame(), last_saved)
+            >= self.max_prediction as i32
+        {
             // check if the current frame is confirmed, otherwise we need to roll back
             if confirmed_frame >= self.sync_layer.current_frame() {
                 // the current frame is confirmed, save it
@@ -1332,6 +1334,10 @@ impl<T: Config> P2PSession<T> {
         while self.event_queue.len() > MAX_EVENT_QUEUE_SIZE {
             self.event_queue.pop_front();
         }
+    }
+
+    fn frames_since_saved(current: Frame, last_saved: Frame) -> Frame {
+        current.saturating_sub(last_saved)
     }
 
     fn recommendation_deadline(current: Frame) -> Frame {
@@ -1474,6 +1480,14 @@ mod tests {
             Duration::from_millis(2000),
             Duration::from_millis(500),
         )
+    }
+
+    #[test]
+    fn frames_since_saved_saturates_at_null_sentinel() {
+        assert_eq!(
+            P2PSession::<TestConfig>::frames_since_saved(Frame::MAX, NULL_FRAME),
+            Frame::MAX
+        );
     }
 
     #[test]
