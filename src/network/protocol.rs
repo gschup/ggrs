@@ -888,6 +888,14 @@ impl<T: Config> UdpProtocol<T> {
             return;
         };
 
+        if body.frame < 0 {
+            warn!(
+                "Ignoring checksum report for invalid negative frame {}",
+                body.frame
+            );
+            return;
+        }
+
         if self.pending_checksums.len() >= MAX_CHECKSUM_HISTORY_SIZE {
             // Use i64 and saturating arithmetic: `body.frame` is peer-controlled
             // and may be near i32::MIN, and `interval` may be large.
@@ -1008,14 +1016,22 @@ mod protocol_tests {
     }
 
     #[test]
-    fn checksum_report_with_extreme_frame_does_not_overflow() {
+    fn checksum_report_with_extreme_interval_does_not_overflow() {
         let mut protocol = running_protocol(vec![0], 1);
-        protocol.desync_detection = DesyncDetection::On { interval: 1 };
+        protocol.desync_detection = DesyncDetection::On { interval: u32::MAX };
         for frame in 0..MAX_CHECKSUM_HISTORY_SIZE as Frame {
             protocol.pending_checksums.insert(frame, 0);
         }
-        protocol.handle_message(&checksum_message(i32::MIN, 0));
-        assert!(protocol.pending_checksums.contains_key(&i32::MIN));
+        protocol.handle_message(&checksum_message(0, 0));
+        assert!(protocol.pending_checksums.contains_key(&0));
+    }
+
+    #[test]
+    fn checksum_report_for_negative_frame_is_ignored() {
+        let mut protocol = running_protocol(vec![0], 1);
+        protocol.desync_detection = DesyncDetection::On { interval: 1 };
+        protocol.handle_message(&checksum_message(NULL_FRAME, 0));
+        assert!(protocol.pending_checksums.is_empty());
     }
 
     #[test]

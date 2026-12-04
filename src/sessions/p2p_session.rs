@@ -1511,6 +1511,48 @@ mod tests {
     }
 
     #[test]
+    fn peer_checksum_frames_are_compared_without_panicking() {
+        let mut session = session();
+        let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+        let host = crate::network::protocol::UdpProtocol::new(
+            vec![0],
+            addr,
+            1,
+            0,
+            Duration::from_millis(2000),
+            Duration::from_millis(500),
+            60,
+            DesyncDetection::On { interval: 1 },
+        );
+        session.player_reg.remotes.insert(addr, host);
+        session.desync_detection = DesyncDetection::On { interval: 1 };
+
+        for _ in 0..10 {
+            session.sync_layer.advance_frame();
+        }
+        session.sync_layer.set_last_confirmed_frame(5, false);
+        session.local_checksum_history.insert(4, 10);
+
+        {
+            let remote = session.player_reg.remotes.get_mut(&addr).unwrap();
+            remote.pending_checksums.insert(4, 11); // mismatching, confirmed
+            remote.pending_checksums.insert(5, 12); // not yet confirmed
+            remote.pending_checksums.insert(i32::MAX, 13); // hostile future frame
+        }
+
+        session.compare_local_checksums_against_peers();
+
+        assert!(session
+            .event_queue
+            .iter()
+            .any(|event| matches!(event, GgrsEvent::DesyncDetected { frame: 4, .. })));
+        let remote = session.player_reg.remotes.get(&addr).unwrap();
+        assert!(!remote.pending_checksums.contains_key(&4));
+        assert!(remote.pending_checksums.contains_key(&5));
+        assert!(remote.pending_checksums.contains_key(&i32::MAX));
+    }
+
+    #[test]
     fn peer_status_cannot_confirm_unstored_inputs() {
         let mut session = session();
         session.local_connect_status[0] = ConnectionStatus {
